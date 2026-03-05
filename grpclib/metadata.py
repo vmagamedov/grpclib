@@ -117,6 +117,7 @@ _SPECIAL = {
     'content-type',
     'user-agent',
 }
+_GRPC_COMPRESSION_KEYS = {'grpc-encoding', 'grpc-accept-encoding'}
 
 
 _Value = Union[str, bytes]
@@ -151,7 +152,7 @@ def encode_metadata(metadata: _MetadataLike) -> _Headers:
     for key, value in metadata:
         if (
             key in _SPECIAL
-            or key.startswith('grpc-')
+            or (key.startswith('grpc-') and key not in _GRPC_COMPRESSION_KEYS)
             or not _KEY_RE.fullmatch(key)
         ):
             raise ValueError('Invalid metadata key: {!r}'.format(key))

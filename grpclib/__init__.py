@@ -1,9 +1,10 @@
-from .const import Status
+from .const import Status, Compression
 from .exceptions import GRPCError
 
 __version__ = '0.4.9'
 
 __all__ = (
     'Status',
+    'Compression',
     'GRPCError',
 )

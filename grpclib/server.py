@@ -16,7 +16,7 @@ import h2.exceptions
 from multidict import MultiDict
 
 from .utils import DeadlineWrapper, Wrapper
-from .const import Status, Cardinality
+from .const import Status, Cardinality, Compression
 from .config import Configuration
 from .stream import send_message, recv_message, StreamIterator
 from .stream import _RecvType, _SendType
@@ -169,6 +169,9 @@ class Stream(StreamIterator[_RecvType], Generic[_RecvType, _SendType]):
             (':status', '200'),
             ('content-type', self._content_type),
         ]
+        if self._stream.compression is not None:
+            headers.append(('grpc-encoding',
+                            self._stream.compression.value))
         metadata = MultiDict(metadata or ())
         metadata, = await self._dispatch.send_initial_metadata(metadata)
         headers.extend(encode_metadata(cast(_Metadata, metadata)))
@@ -415,6 +418,18 @@ async def request_handler(
             await _abort(_stream, 200, Status.UNKNOWN,
                          'Invalid grpc-timeout header')
             return
+
+        grpc_accept_encoding = headers_map.get('grpc-accept-encoding')
+        if grpc_accept_encoding is not None:
+            valid_values = {
+                c.value for c in Compression
+                if c is not Compression.NoCompression
+            }
+            for token in grpc_accept_encoding.split(','):
+                name = token.strip()
+                if name in valid_values:
+                    _stream.compression = Compression(name)
+                    break
 
         metadata = decode_metadata(headers)
         user_agent = headers_map.get('user-agent')
