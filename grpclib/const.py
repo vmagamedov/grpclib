@@ -61,6 +61,17 @@ class Cardinality(_Cardinality, enum.Enum):
     STREAM_STREAM = _Cardinality(True, True)
 
 
+@enum.unique
+class Compression(enum.Enum):
+    """gRPC compression algorithm"""
+    #: No compression
+    NoCompression = 'identity'
+    #: Gzip compression
+    Gzip = 'gzip'
+    #: Deflate compression
+    Deflate = 'deflate'
+
+
 Handler = collections.namedtuple(
     'Handler', 'func, cardinality, request_type, reply_type',
 )

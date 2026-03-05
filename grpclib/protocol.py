@@ -28,9 +28,9 @@ from .utils import Wrapper
 from .config import Configuration
 from .exceptions import StreamTerminatedError
 
-
 if TYPE_CHECKING:
     from typing import Deque
+    from .const import Compression
 
 
 log = logging.getLogger(__name__)
@@ -301,6 +301,7 @@ class Stream:
     API for working with streams, used by clients and request handlers
     """
     id: Optional[int] = None
+    compression: Optional['Compression'] = None
 
     # stats
     created: Optional[float] = None

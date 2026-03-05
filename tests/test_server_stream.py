@@ -44,6 +44,7 @@ class H2TransportStub:
 
 class H2StreamStub:
     _transport = H2TransportStub()
+    compression = None
 
     def __init__(self):
         self.connection = Mock()

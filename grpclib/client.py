@@ -19,7 +19,7 @@ from h2.config import H2Configuration
 from multidict import MultiDict
 
 from .utils import Wrapper, DeadlineWrapper
-from .const import Status, Cardinality
+from .const import Status, Cardinality, Compression
 from .config import Configuration
 from .stream import send_message, recv_message, StreamIterator
 from .stream import _RecvType, _SendType
@@ -139,6 +139,7 @@ class Stream(StreamIterator[_RecvType], Generic[_SendType, _RecvType]):
         status_details_codec: Optional[StatusDetailsCodecBase],
         dispatch: _DispatchChannelEvents,
         deadline: Optional[Deadline] = None,
+        compression: Optional[Compression] = None,
     ) -> None:
         self._channel = channel
         self._method_name = method_name
@@ -150,6 +151,7 @@ class Stream(StreamIterator[_RecvType], Generic[_SendType, _RecvType]):
         self._status_details_codec = status_details_codec
         self._dispatch = dispatch
         self._deadline = deadline
+        self._compression = compression
 
     async def send_request(self, *, end: bool = False) -> None:
         """Coroutine to send request headers with metadata to the server.
@@ -196,6 +198,16 @@ class Stream(StreamIterator[_RecvType], Generic[_SendType, _RecvType]):
                 ('content-type', content_type),
                 ('user-agent', USER_AGENT),
             ))
+            if (
+                self._compression is not None
+                and self._compression is not Compression.NoCompression
+            ):
+                headers.append(('grpc-encoding', self._compression.value))
+                accept = ', '.join(
+                    c.value for c in Compression
+                    if c is not Compression.NoCompression
+                )
+                headers.append(('grpc-accept-encoding', accept))
             metadata, = await self._dispatch.send_request(
                 self._metadata,
                 method_name=self._method_name,
@@ -207,6 +219,11 @@ class Stream(StreamIterator[_RecvType], Generic[_SendType, _RecvType]):
                 headers, end_stream=end, _processor=protocol.processor,
             )
             self._stream = stream
+            if (
+                self._compression is not None
+                and self._compression is not Compression.NoCompression
+            ):
+                self._stream.compression = self._compression
             self._release_stream = release_stream
             self.peer = self._stream.connection.get_peer()
             self._send_request_done = True
@@ -371,6 +388,12 @@ class Stream(StreamIterator[_RecvType], Generic[_SendType, _RecvType]):
             headers_map = dict(headers)
             self._raise_for_status(headers_map)
             self._raise_for_content_type(headers_map)
+            grpc_encoding = headers_map.get('grpc-encoding')
+            if grpc_encoding is not None:
+                try:
+                    self._stream.compression = Compression(grpc_encoding)
+                except ValueError:
+                    pass
             if 'grpc-status' in headers_map:  # trailers-only response
                 self._trailers_only = True
 
@@ -626,6 +649,7 @@ class Channel:
             None, bool, "_ssl.SSLContext", "_ssl.DefaultVerifyPaths"
         ] = None,
         config: Optional[Configuration] = None,
+        compression: Optional[Compression] = None,
     ):
         """Initialize connection to the server
 
@@ -694,6 +718,7 @@ class Channel:
             normalize_inbound_headers=False,
             normalize_outbound_headers=False,
         )
+        self._compression = compression
         self._connect_lock = asyncio.Lock()
         self._state = _ChannelState.IDLE
 
@@ -809,7 +834,8 @@ class Channel:
         return Stream(self, name, metadata, cardinality,
                       request_type, reply_type, codec=self._codec,
                       status_details_codec=self._status_details_codec,
-                      dispatch=self.__dispatch__, deadline=deadline)
+                      dispatch=self.__dispatch__, deadline=deadline,
+                      compression=self._compression)
 
     def close(self) -> None:
         """Closes connection to the server.
