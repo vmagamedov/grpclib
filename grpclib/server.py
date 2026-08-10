@@ -493,6 +493,29 @@ class _GC(abc.ABC):
             self.__gc_collect__()
 
 
+def _release_if_cancelled_early(
+    release_stream: Callable[[], Any],
+    task: 'asyncio.Task[None]',
+) -> None:
+    # Task.cancel() on a task that has not yet had its first event-loop step
+    # (e.g. HEADERS+DATA+RST_STREAM parsed from a single data_received() read,
+    # so the reset is processed while the freshly created request_handler task
+    # is still in the ready queue) marks it cancelled without ever entering
+    # the coroutine: request_handler's try/finally never runs, so
+    # release_stream() is never called and the stream's buffered DATA is
+    # never acknowledged back to the connection's flow-control window.
+    # That credit is lost permanently and accumulates until the connection
+    # can no longer deliver any DATA at all. Release here in that case; if
+    # request_handler did run, its finally already released the stream and
+    # the KeyError from the double release is the expected no-op signal.
+    if not task.cancelled():
+        return
+    try:
+        release_stream()
+    except KeyError:
+        pass
+
+
 class Handler(_GC, AbstractHandler):
     __gc_interval__ = 10
 
@@ -526,10 +549,14 @@ class Handler(_GC, AbstractHandler):
         release_stream: Callable[[], Any],
     ) -> None:
         self.__gc_step__()
-        self._tasks[stream] = self.loop.create_task(request_handler(
+        task = self.loop.create_task(request_handler(
             self.mapping, stream, headers, self.codec,
             self.status_details_codec, self.dispatch, release_stream,
         ))
+        task.add_done_callback(
+            lambda t: _release_if_cancelled_early(release_stream, t),
+        )
+        self._tasks[stream] = task
 
     def cancel(self, stream: 'protocol.Stream') -> None:
         task = self._tasks.pop(stream)
