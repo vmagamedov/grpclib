@@ -18,6 +18,7 @@ from dummy_pb2 import DummyRequest, DummyReply
 from dummy_grpc import DummyServiceStub
 from test_functional import DummyService
 from stubs import TransportStub
+from conn import ClientConn
 
 
 @pytest.mark.asyncio
@@ -107,3 +108,18 @@ async def test_no_ssl_support():
         with pytest.raises(RuntimeError) as err:
             Channel(ssl=True)
         err.match("SSL is not supported")
+
+
+@pytest.mark.asyncio
+async def test_connection_closed_by_keepalive_is_not_reused():
+    client_conn = ClientConn()
+    channel = Channel()
+    channel._protocol = client_conn.client_proto
+    assert channel._connected
+
+    # This is what the keepalive timer calls when a ping goes unacked. Unlike
+    # EventsProcessor.close() it does not notify the handler, so the channel
+    # used to keep this connection and fail in Connection.create_stream().
+    client_conn.client_proto.connection.close()
+
+    assert not channel._connected
