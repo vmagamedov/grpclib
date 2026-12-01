@@ -450,9 +450,16 @@ class Stream(StreamIterator[_RecvType], Generic[_SendType, _RecvType]):
         When this coroutine finishes, you can access received trailing metadata
         by using :py:attr:`trailing_metadata` attribute.
         """
-        if (not self._end_done  # explicit end
-            and not (not self._cardinality.client_streaming  # implicit end
-                     and self._send_message_done)):
+        client_ended = (
+            self._end_done  # explicit end
+            or (not self._cardinality.client_streaming  # implicit end
+                and self._send_message_done)
+        )
+        server_ended = (
+            self._trailers_only
+            or self._stream.trailers_received.is_set()
+        )
+        if not client_ended and not server_ended:
             raise ProtocolError('Outgoing stream was not ended')
 
         if not self._recv_initial_metadata_done:

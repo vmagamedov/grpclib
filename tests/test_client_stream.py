@@ -104,6 +104,36 @@ async def test_no_end():
 
 
 @pytest.mark.asyncio
+async def test_server_ends_before_client():
+    cs = ClientStream(send_type=DummyRequest, recv_type=DummyReply,
+                      cardinality=Cardinality.STREAM_STREAM)
+    async with cs.client_stream as stream:
+        await stream.send_request()
+        await stream.send_message(DummyRequest(value='ping'))  # no end
+
+        events = cs.client_conn.to_server_transport.events()
+        stream_id = events[-1].stream_id
+        cs.client_conn.server_h2c.send_headers(
+            stream_id,
+            [(':status', '200'),
+             ('content-type', 'application/grpc+proto')],
+        )
+        cs.client_conn.server_h2c.send_data(
+            stream_id,
+            grpc_encode(DummyReply(value='pong'), DummyReply),
+        )
+        cs.client_conn.server_h2c.send_headers(
+            stream_id,
+            [('grpc-status', str(Status.OK.value))],
+            end_stream=True,
+        )
+        cs.client_conn.server_flush()
+
+        assert await stream.recv_message() == DummyReply(value='pong')
+        assert await stream.recv_message() is None
+
+
+@pytest.mark.asyncio
 async def test_connection_error():
     class BrokenChannel:
         _calls_started = 0
