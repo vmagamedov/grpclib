@@ -373,6 +373,7 @@ async def request_handler(
     status_details_codec: Optional[StatusDetailsCodecBase],
     dispatch: _DispatchServerEvents,
     release_stream: Callable[[], Any],
+    closing: Callable[[], bool] = lambda: False,
 ) -> None:
     try:
         headers_map = dict(headers)
@@ -425,6 +426,9 @@ async def request_handler(
             codec=codec, status_details_codec=status_details_codec,
             dispatch=dispatch, deadline=deadline, user_agent=user_agent,
         ) as stream:
+            if closing():
+                raise GRPCError(Status.UNAVAILABLE, 'Server is closing')
+
             deadline_wrapper: 'ContextManager[Any]'
             if deadline is None:
                 wrapper = _stream.wrapper = Wrapper()
@@ -444,6 +448,11 @@ async def request_handler(
                         peer=stream.peer,
                     )
                     await method_func(stream)
+            except asyncio.CancelledError:
+                if not closing():
+                    raise
+                log.info('Request was cancelled: server is closing')
+                raise GRPCError(Status.UNAVAILABLE, 'Server is closing')
             except GRPCError:
                 raise
             except asyncio.TimeoutError:
@@ -529,6 +538,7 @@ class Handler(_GC, AbstractHandler):
         self._tasks[stream] = self.loop.create_task(request_handler(
             self.mapping, stream, headers, self.codec,
             self.status_details_codec, self.dispatch, release_stream,
+            lambda: self.closing,
         ))
 
     def cancel(self, stream: 'protocol.Stream') -> None:
@@ -537,10 +547,10 @@ class Handler(_GC, AbstractHandler):
         self._cancelled.add(task)
 
     def close(self) -> None:
+        self.closing = True
         for task in self._tasks.values():
             task.cancel()
         self._cancelled.update(self._tasks.values())
-        self.closing = True
 
     async def wait_closed(self) -> None:
         if self._cancelled:
@@ -720,7 +730,8 @@ class Server(_GC):
     def close(self) -> None:
         """Stops accepting new connections, cancels all currently running
         requests. Request handlers are able to handle `CancelledError` and
-        exit properly.
+        exit properly. Clients receive `UNAVAILABLE` status for cancelled and
+        new requests.
         """
         if self._server is None or self._server_closed_fut is None:
             raise RuntimeError('Server is not started')

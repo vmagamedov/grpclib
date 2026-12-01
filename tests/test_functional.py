@@ -1,9 +1,13 @@
 import os
+import asyncio
 import socket
 import tempfile
 import ipaddress
 
 import pytest
+
+from grpclib.const import Status
+from grpclib.exceptions import GRPCError
 
 from grpclib.client import Channel
 from grpclib.server import Server
@@ -47,8 +51,9 @@ class ClientServer:
     channel = None
     channel_ctx = None
 
-    def __init__(self, *, host="127.0.0.1"):
+    def __init__(self, *, host="127.0.0.1", service=None):
         self.host = host
+        self.service = service or DummyService()
 
     async def __aenter__(self):
         try:
@@ -61,7 +66,7 @@ class ClientServer:
             s.bind((self.host, 0))
             _, port, *_ = s.getsockname()
 
-        dummy_service = DummyService()
+        dummy_service = self.service
 
         self.server = Server([dummy_service])
         await self.server.start(self.host, port)
@@ -229,3 +234,41 @@ async def test_ipv6():
         reply = await stub.UnaryUnary(DummyRequest(value='ping'))
         assert reply == DummyReply(value='pong')
         assert handler.log == [DummyRequest(value='ping')]
+
+
+class HangingService(DummyService):
+
+    def __init__(self):
+        super().__init__()
+        self.started = asyncio.Event()
+
+    async def UnaryUnary(self, stream):
+        await stream.recv_message()
+        self.started.set()
+        await asyncio.Event().wait()
+
+
+@pytest.mark.asyncio
+async def test_close_ends_running_calls_with_unavailable():
+    service = HangingService()
+    cs = ClientServer(service=service)
+    async with cs as (_, stub):
+        call = asyncio.ensure_future(stub.UnaryUnary(DummyRequest()))
+        await service.started.wait()
+
+        cs.server.close()
+        with pytest.raises(GRPCError) as err:
+            await call
+    assert err.value.status is Status.UNAVAILABLE
+
+
+@pytest.mark.asyncio
+async def test_close_refuses_new_calls_with_unavailable():
+    cs = ClientServer()
+    async with cs as (_, stub):
+        await stub.UnaryUnary(DummyRequest(value='ping'))
+
+        cs.server.close()
+        with pytest.raises(GRPCError) as err:
+            await stub.UnaryUnary(DummyRequest(value='ping'))
+    assert err.value.status is Status.UNAVAILABLE
