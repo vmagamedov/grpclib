@@ -7,7 +7,7 @@ import logging
 from io import BytesIO
 from abc import ABC, abstractmethod
 from typing import Optional, List, Tuple, Dict, NamedTuple, Callable, Any
-from typing import cast, TYPE_CHECKING
+from typing import Set, cast, TYPE_CHECKING
 from asyncio import Transport, Protocol, Event, BaseTransport, TimerHandle
 from asyncio import Queue
 from functools import partial
@@ -236,6 +236,8 @@ class Connection:
             del self._transport
             if hasattr(self._connection, '_frame_dispatch_table'):
                 del self._connection._frame_dispatch_table
+        self.write_ready.set()
+        self.stream_close_waiter.set()
         if self._ping_handle is not None:
             self._ping_handle.cancel()
         if self._close_by_ping_handler is not None:
@@ -352,6 +354,12 @@ class Stream:
         assert self.trailers is not None
         return self.trailers
 
+    def _ensure_open(self, processor: 'EventsProcessor') -> None:
+        if processor._closed_reason is not None:
+            raise StreamTerminatedError(processor._closed_reason)
+        if self.connection.is_closing():
+            raise StreamTerminatedError('Connection closed')
+
     async def send_request(
         self,
         headers: _Headers,
@@ -360,39 +368,46 @@ class Stream:
         _processor: 'EventsProcessor',
     ) -> Callable[[], None]:
         assert self.id is None, self.id
-        while True:
-            # this is the first thing we should check before even trying to
-            # create new stream, because this wait() can be cancelled by timeout
-            # and we wouldn't need to create new stream at all
-            await self.connection.write_ready.wait()
+        _processor._pending.add(self)
+        try:
+            while True:
+                self._ensure_open(_processor)
+                # this is the first thing we should check before even trying to
+                # create new stream, because this wait() can be cancelled by
+                # timeout and we wouldn't need to create new stream at all
+                await self.connection.write_ready.wait()
+                self._ensure_open(_processor)
 
-            # `get_next_available_stream_id()` should be as close to
-            # `connection.send_headers()` as possible, without any async
-            # interruptions in between, see the docs on the
-            # `get_next_available_stream_id()` method
-            stream_id = self._h2_connection.get_next_available_stream_id()
-            try:
-                self._h2_connection.send_headers(stream_id, headers,
-                                                 end_stream=end_stream)
-            except TooManyStreamsError:
-                # we're going to wait until any of currently opened streams will
-                # be closed, and we will be able to open a new one
-                # TODO: maybe implement FIFO for waiters, but this limit
-                #       shouldn't be reached in a normal case, so why bother
-                # TODO: maybe we should raise an exception here instead of
-                #       waiting, if timeout wasn't set for the current request
-                self.connection.stream_close_waiter.clear()
-                await self.connection.stream_close_waiter.wait()
-                # while we were trying to create a new stream, write buffer
-                # can became full, so we need to repeat checks from checking
-                # if we can write() data
-                continue
-            else:
-                self.init_stream(stream_id, self.connection)
-                release_stream = _processor.register(self)
-                self._transport.write(self._h2_connection.data_to_send())
-                self.connection.headers_send_process()
-                return release_stream
+                # `get_next_available_stream_id()` should be as close to
+                # `connection.send_headers()` as possible, without any async
+                # interruptions in between, see the docs on the
+                # `get_next_available_stream_id()` method
+                stream_id = self._h2_connection.get_next_available_stream_id()
+                try:
+                    self._h2_connection.send_headers(stream_id, headers,
+                                                     end_stream=end_stream)
+                except TooManyStreamsError:
+                    # we're going to wait until any of currently opened streams
+                    # will be closed, and we will be able to open a new one
+                    # TODO: maybe implement FIFO for waiters, but this limit
+                    #       shouldn't be reached in a normal case, so why bother
+                    # TODO: maybe we should raise an exception here instead of
+                    #       waiting, if timeout wasn't set for the current
+                    #       request
+                    self.connection.stream_close_waiter.clear()
+                    await self.connection.stream_close_waiter.wait()
+                    # while we were trying to create a new stream, write buffer
+                    # can became full, so we need to repeat checks from checking
+                    # if we can write() data
+                    continue
+                else:
+                    self.init_stream(stream_id, self.connection)
+                    release_stream = _processor.register(self)
+                    self._transport.write(self._h2_connection.data_to_send())
+                    self.connection.headers_send_process()
+                    return release_stream
+        finally:
+            _processor._pending.discard(self)
 
     async def send_headers(
         self,
@@ -543,6 +558,8 @@ class EventsProcessor:
         }
 
         self.streams: _Streams = {}
+        self._pending: Set[Stream] = set()
+        self._closed_reason: Optional[str] = None
 
     def register(self, stream: Stream) -> Callable[[], None]:
         assert stream.id is not None
@@ -558,10 +575,14 @@ class EventsProcessor:
         return release_stream
 
     def close(self, reason: str = 'Connection closed') -> None:
-        self.connection.close()
-        self.handler.close()
+        if self._closed_reason is None:
+            self._closed_reason = reason
         for stream in self.streams.values():
             stream.__terminated__(reason)
+        for stream in self._pending:
+            stream.__terminated__(reason)
+        self.connection.close()
+        self.handler.close()
         # remove cyclic references to improve memory usage
         if hasattr(self, 'processors'):
             del self.processors
