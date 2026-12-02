@@ -17,12 +17,12 @@
 from typing import Any, Collection, Optional
 
 from google.protobuf.descriptor import FileDescriptor
-from google.protobuf.descriptor_pb2 import FileDescriptorProto
 from google.protobuf.descriptor_pool import Default
 
 from ..const import Status
 from ..server import Stream
 
+from ._utils import _collect_file_descriptors
 from .v1alpha.reflection_pb2 import ServerReflectionRequest
 from .v1alpha.reflection_pb2 import ServerReflectionResponse
 from .v1alpha.reflection_pb2 import ErrorResponse, ListServiceResponse
@@ -56,11 +56,11 @@ class ServerReflection(ServerReflectionBase):
         self,
         file_descriptor: FileDescriptor,
     ) -> ServerReflectionResponse:
-        proto = FileDescriptorProto()
-        file_descriptor.CopyToProto(proto)  # type: ignore
         return ServerReflectionResponse(
             file_descriptor_response=FileDescriptorResponse(
-                file_descriptor_proto=[proto.SerializeToString()],
+                file_descriptor_proto=_collect_file_descriptors(
+                    file_descriptor,
+                ),
             ),
         )
 
