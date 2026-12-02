@@ -229,6 +229,9 @@ class Connection:
         else:
             return True
 
+    def is_closed(self) -> bool:
+        return not hasattr(self, '_transport')
+
     def close(self) -> None:
         if hasattr(self, '_transport'):
             self._transport.close()
@@ -721,6 +724,8 @@ class H2Protocol(Protocol):
         self.processor = EventsProcessor(self.handler, self.connection)
 
     def data_received(self, data: bytes) -> None:
+        if self.connection.is_closed():
+            return
         try:
             events = self.connection.feed(data)
         except ProtocolError:
@@ -730,7 +735,8 @@ class H2Protocol(Protocol):
             self.connection.flush()
             for event in events:
                 self.processor.process(event)
-            self.connection.flush()
+            if not self.connection.is_closed():
+                self.connection.flush()
 
     def pause_writing(self) -> None:
         self.connection.pause_writing()
