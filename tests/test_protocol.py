@@ -502,3 +502,107 @@ async def test_goaway_twice(config):
     client_h2c.close_connection()
     client_conn.flush()
     to_server_transport.process(server_processor)
+
+
+@pytest.mark.asyncio
+async def test_send_request_connection_lost_while_write_paused(loop, config):
+    server_h2c = H2Connection(H2Configuration(client_side=False,
+                                              header_encoding='ascii'))
+    proto = H2Protocol(DummyHandler(), config.__for_test__(),
+                       H2Configuration(client_side=True,
+                                       header_encoding='ascii'))
+    proto.connection_made(TransportStub(server_h2c))
+
+    wrapper = Wrapper()
+    stream = proto.processor.connection.create_stream(wrapper=wrapper)
+
+    async def send():
+        with wrapper:
+            await stream.send_request(create_headers(),
+                                      _processor=proto.processor)
+
+    proto.pause_writing()
+    task = loop.create_task(send())
+    await asyncio.sleep(0)
+    assert not task.done()
+
+    proto.connection_lost(None)
+    with pytest.raises(StreamTerminatedError, match='Connection lost'):
+        await asyncio.wait_for(task, 0.2)
+    assert not wrapper.cancel_failed
+
+
+@pytest.mark.asyncio
+async def test_send_request_connection_lost_while_max_streams(loop, config):
+    server_h2c = H2Connection(H2Configuration(client_side=False,
+                                              header_encoding='ascii'))
+    server_h2c.initiate_connection()
+    server_h2c.update_settings({SettingCodes.MAX_CONCURRENT_STREAMS: 1})
+
+    proto = H2Protocol(DummyHandler(), config.__for_test__(),
+                       H2Configuration(client_side=True,
+                                       header_encoding='ascii'))
+    proto.connection_made(TransportStub(server_h2c))
+    proto.data_received(server_h2c.data_to_send())
+
+    stream1 = proto.processor.connection.create_stream()
+    await stream1.send_request(create_headers(), _processor=proto.processor)
+
+    wrapper = Wrapper()
+    stream2 = proto.processor.connection.create_stream(wrapper=wrapper)
+
+    async def send():
+        with wrapper:
+            await stream2.send_request(create_headers(),
+                                       _processor=proto.processor)
+
+    task = loop.create_task(send())
+    await asyncio.sleep(0)
+    assert not task.done()
+
+    proto.connection_lost(None)
+    with pytest.raises(StreamTerminatedError, match='Connection lost'):
+        await asyncio.wait_for(task, 0.2)
+    assert not wrapper.cancel_failed
+
+
+@pytest.mark.asyncio
+async def test_send_request_after_connection_lost(config):
+    server_h2c = H2Connection(H2Configuration(client_side=False,
+                                              header_encoding='ascii'))
+    proto = H2Protocol(DummyHandler(), config.__for_test__(),
+                       H2Configuration(client_side=True,
+                                       header_encoding='ascii'))
+    proto.connection_made(TransportStub(server_h2c))
+
+    wrapper = Wrapper()
+    stream = proto.processor.connection.create_stream(wrapper=wrapper)
+    proto.connection_lost(None)
+
+    with pytest.raises(StreamTerminatedError, match='Connection lost'):
+        with wrapper:
+            await stream.send_request(create_headers(),
+                                      _processor=proto.processor)
+
+
+@pytest.mark.asyncio
+async def test_send_request_connection_lost_without_wrapper(loop, config):
+    server_h2c = H2Connection(H2Configuration(client_side=False,
+                                              header_encoding='ascii'))
+    proto = H2Protocol(DummyHandler(), config.__for_test__(),
+                       H2Configuration(client_side=True,
+                                       header_encoding='ascii'))
+    proto.connection_made(TransportStub(server_h2c))
+
+    stream = proto.processor.connection.create_stream()
+
+    proto.pause_writing()
+    task = loop.create_task(
+        stream.send_request(create_headers(), _processor=proto.processor)
+    )
+    await asyncio.sleep(0)
+    assert not task.done()
+
+    proto.connection_lost(None)
+    with pytest.raises(StreamTerminatedError, match='Connection lost'):
+        await asyncio.wait_for(task, 0.2)
