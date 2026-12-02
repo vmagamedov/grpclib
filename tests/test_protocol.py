@@ -502,3 +502,40 @@ async def test_goaway_twice(config):
     client_h2c.close_connection()
     client_conn.flush()
     to_server_transport.process(server_processor)
+
+
+def test_data_received_after_close(config):
+    server_h2c = H2Connection(H2Configuration(client_side=False,
+                                              header_encoding='ascii'))
+    server_h2c.initiate_connection()
+
+    handler = Mock(wraps=DummyHandler())
+    proto = H2Protocol(handler, config.__for_test__(),
+                       H2Configuration(client_side=True,
+                                       header_encoding='ascii'))
+    proto.connection_made(TransportStub(server_h2c))
+    proto.data_received(server_h2c.data_to_send())
+
+    # Server sends GOAWAY followed by another frame in a separate chunk
+    server_h2c.close_connection()
+    proto.data_received(server_h2c.data_to_send())
+    handler.close.assert_called_once_with()
+    assert proto.connection.is_closed()
+
+    proto.data_received(b'\x00\x00\x08\x06\x00\x00\x00\x00\x0012345678')
+
+
+def test_data_received_after_processor_close(config):
+    server_h2c = H2Connection(H2Configuration(client_side=False,
+                                              header_encoding='ascii'))
+    server_h2c.initiate_connection()
+
+    proto = H2Protocol(DummyHandler(), config.__for_test__(),
+                       H2Configuration(client_side=True,
+                                       header_encoding='ascii'))
+    proto.connection_made(TransportStub(server_h2c))
+    proto.data_received(server_h2c.data_to_send())
+
+    proto.processor.close()
+    server_h2c.ping(b'12345678')
+    proto.data_received(server_h2c.data_to_send())
