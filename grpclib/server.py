@@ -751,6 +751,7 @@ class Server(_GC):
         exc_type: Optional[Type[BaseException]],
         exc_val: Optional[BaseException],
         exc_tb: Optional[TracebackType],
-    ) -> None:
+    ) -> Optional[bool]:
         self.close()
         await self.wait_closed()
+        return None
