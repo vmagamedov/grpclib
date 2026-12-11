@@ -544,9 +544,9 @@ class Stream(StreamIterator[_RecvType], Generic[_SendType, _RecvType]):
         exc_type: Optional[Type[BaseException]],
         exc_val: Optional[BaseException],
         exc_tb: Optional[TracebackType],
-    ) -> None:
+    ) -> Optional[bool]:
         if not self._send_request_done:
-            return
+            return None
         try:
             reraise = False
             if exc_val is None:
@@ -573,6 +573,8 @@ class Stream(StreamIterator[_RecvType], Generic[_SendType, _RecvType]):
                 self._channel._calls_succeeded += 1
             else:
                 self._channel._calls_failed += 1
+
+        return None
 
 
 class _ChannelState(enum.IntEnum):
@@ -837,8 +839,9 @@ class Channel:
         exc_type: Optional[Type[BaseException]],
         exc_val: Optional[BaseException],
         exc_tb: Optional[TracebackType],
-    ) -> None:
+    ) -> Optional[bool]:
         self.close()
+        return None
 
 
 class ServiceMethod(Generic[_SendType, _RecvType]):

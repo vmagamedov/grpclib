@@ -128,7 +128,7 @@ class ChannelFor:
         exc_type: Optional[Type[BaseException]],
         exc_val: Optional[BaseException],
         exc_tb: Optional[TracebackType],
-    ) -> None:
+    ) -> Optional[bool]:
         assert self._channel._protocol is not None
         self._channel._protocol.connection_lost(None)
         self._channel.close()
@@ -136,3 +136,4 @@ class ChannelFor:
         self._server_protocol.connection_lost(None)
         self._server.close()
         await self._server.wait_closed()
+        return None
